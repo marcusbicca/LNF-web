@@ -1,7 +1,7 @@
 import { useState, useSyncExternalStore, type ReactNode } from 'react'
 import { useApp } from '../context/AppContext'
 import type { Config } from '../types'
-import { SupabaseService } from '../services/supabase'
+import { SupabaseService, type ResultadoChaveDev } from '../services/supabase'
 import { GitHubService } from '../services/github'
 import { chamarFluxoUsuarios, TENANT_PADRAO } from '../services/usuariosPa'
 import {
@@ -31,8 +31,33 @@ export function Configuracoes() {
     chaveDev: config?.chaveDev ?? '',
   })
 
+  // O veredito vale para os valores conferidos: editar qualquer campo o apaga.
+  const [chave, setChave] = useState<ResultadoChaveDev | null>(null)
+  const [conferindo, setConferindo] = useState(false)
+  const [salvo, setSalvo] = useState(false)
+
   function set(field: keyof Config, value: string) {
     setForm(f => ({ ...f, [field]: value }))
+    setChave(null)
+    setSalvo(false)
+  }
+
+  async function conferirChave(): Promise<ResultadoChaveDev> {
+    setConferindo(true)
+    const r = await new SupabaseService(form).conferirChaveDev()
+    setChave(r)
+    setConferindo(false)
+    return r
+  }
+
+  // Confere ANTES de guardar: uma chave errada guardada iria em toda chamada e
+  // bloquearia o dev em poucas aberturas. Errada, salva o resto sem ela.
+  // Bloqueada também: a resposta é a mesma na 5ª errada e na certa.
+  async function salvar() {
+    setSalvo(false)
+    const r = await conferirChave()
+    salvarConfig(r.estado === 'errada' || r.estado === 'bloqueada' ? { ...form, chaveDev: '' } : form)
+    setSalvo(true)
   }
 
   return (
@@ -84,6 +109,14 @@ export function Configuracoes() {
             className="input"
           />
         </Field>
+        <StatusChaveDev
+          resultado={chave}
+          conferindo={conferindo}
+          salvo={salvo}
+          temChave={!!form.chaveDev?.trim()}
+          usuario={form.usuario}
+          onConferir={() => void conferirChave()}
+        />
 
         <Field label="URL do fluxo de busca de usuários (Power Automate)">
           <input
@@ -107,10 +140,11 @@ export function Configuracoes() {
 
       <div className="flex gap-3">
         <button
-          onClick={() => salvarConfig(form)}
-          className="flex-1 bg-green-600 hover:bg-green-500 text-white font-medium py-2.5 rounded-lg transition-colors"
+          onClick={() => void salvar()}
+          disabled={conferindo}
+          className="flex-1 bg-green-600 hover:bg-green-500 disabled:opacity-40 text-white font-medium py-2.5 rounded-lg transition-colors"
         >
-          Salvar
+          {conferindo ? 'Conferindo...' : salvo ? 'Salvo ✓' : 'Salvar'}
         </button>
         <button
           onClick={() => void carregarItens()}
@@ -153,6 +187,82 @@ export function Configuracoes() {
       <DiagnosticoPa cfg={form} />
 
       <ImportarLnfFiles cfg={form} />
+    </div>
+  )
+}
+
+// ── A chave de dev vale? ─────────────────────────────────────────────────────
+
+function textoChaveDev(r: ResultadoChaveDev, usuario: string, salvo: boolean): { cor: string; texto: string } {
+  const verde = 'bg-green-950 border-green-800 text-green-300'
+  const amarelo = 'bg-amber-950 border-amber-800 text-amber-300'
+  const vermelho = 'bg-red-950 border-red-800 text-red-300'
+  const naoGuardada = salvo ? ' O resto foi salvo, mas a chave não foi guardada.' : ''
+  switch (r.estado) {
+    case 'ok':
+      return { cor: verde, texto: `✅ Chave de dev válida para ${usuario}: nível 3 liberado.` }
+    case 'ausente':
+      return { cor: amarelo, texto: '⚠️ Sem chave de dev: o nível 3 não vale.' }
+    case 'errada':
+      return {
+        cor: vermelho,
+        texto:
+          '❌ Chave de dev incorreta.' +
+          (r.restantes == null
+            ? ''
+            : r.restantes === 1
+              ? ' Resta 1 tentativa antes do bloqueio.'
+              : ` Restam ${r.restantes} tentativas antes do bloqueio.`) +
+          naoGuardada,
+      }
+    case 'bloqueada':
+      return {
+        cor: vermelho,
+        texto: `🔒 A chave de dev de ${usuario} está bloqueada por tentativas erradas. Nem a certa vale até apagar a linha do usuário na tabela dev_chave, no Supabase.${naoGuardada}`,
+      }
+    case 'desligada':
+      return { cor: amarelo, texto: '⚠️ A lnf-api está sem LNF_CHAVE_DEV configurada: não há o que conferir.' }
+    case 'recusada':
+      return {
+        cor: vermelho,
+        texto: `❌ A lnf-api não conferiu a chave: "${usuario}" não é um usuário ativo de nível 3.`,
+      }
+    case 'falha':
+      return { cor: amarelo, texto: `⚠️ Não consegui conferir a chave de dev. ${r.detalhe}` }
+  }
+}
+
+function StatusChaveDev({
+  resultado,
+  conferindo,
+  salvo,
+  temChave,
+  usuario,
+  onConferir,
+}: {
+  resultado: ResultadoChaveDev | null
+  conferindo: boolean
+  salvo: boolean
+  temChave: boolean
+  usuario: string
+  onConferir: () => void
+}) {
+  const t = resultado && !conferindo ? textoChaveDev(resultado, usuario.trim() || '(sem usuário)', salvo) : null
+  return (
+    <div className="-mt-2 space-y-2" aria-live="polite">
+      {t && <div className={`border rounded-lg p-3 text-sm ${t.cor}`}>{t.texto}</div>}
+      {!t && (
+        <div className="flex items-center gap-3 text-xs text-gray-500">
+          <button
+            onClick={onConferir}
+            disabled={conferindo || !temChave}
+            className="px-2.5 py-1 bg-zinc-800 hover:bg-zinc-700 disabled:opacity-40 rounded text-zinc-300"
+          >
+            {conferindo ? 'Conferindo...' : 'Conferir chave'}
+          </button>
+          <span>{temChave ? 'Ainda não conferida.' : 'Sem chave: o nível 3 não vale.'}</span>
+        </div>
+      )}
     </div>
   )
 }
