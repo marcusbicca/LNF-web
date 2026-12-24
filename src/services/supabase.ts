@@ -358,6 +358,14 @@ export interface TransporteConfig {
   chaveDev?: string
 }
 
+// O veredito da lnf-api sobre a chave de dev (op DEV_CHAVE).
+//   recusada = o usuário não é nível 3 ativo no cadastro (ela não diz por quê);
+//   falha    = não deu para conferir (rede, URL, código da Edge).
+export type ResultadoChaveDev =
+  | { estado: 'ok' | 'ausente' | 'bloqueada' | 'desligada' | 'recusada' }
+  | { estado: 'errada'; restantes: number | null }
+  | { estado: 'falha'; detalhe: string }
+
 export class SupabaseService {
   private paUrl: string
   private edgeUrl: string
@@ -519,6 +527,29 @@ export class SupabaseService {
       }
     } catch (e) {
       return { ok: false, ms: Date.now() - t0, transporte: this.transporte, detalhe: (e as Error).message }
+    }
+  }
+
+  // Pergunta à lnf-api se a chave de dev vale. Chave ERRADA conta para o
+  // bloqueio do dev (5 seguidas); certa zera a contagem. Por isso só se chama
+  // quando a pessoa pede, nunca sozinho ao abrir a tela.
+  async conferirChaveDev(): Promise<ResultadoChaveDev> {
+    if (!this.chaveDev) return { estado: 'ausente' }
+    try {
+      const r = JSON.parse(await this.pa({ op: 'DEV_CHAVE', usuario: this.usuario })) as {
+        ok?: boolean
+        bloqueada?: boolean
+        desligada?: boolean
+        restantes?: number
+      }
+      if (r.ok === true) return { estado: 'ok' }
+      if (r.bloqueada) return { estado: 'bloqueada' }
+      if (r.desligada) return { estado: 'desligada' }
+      if (typeof r.restantes === 'number')
+        return { estado: 'errada', restantes: r.restantes >= 0 ? r.restantes : null }
+      return { estado: 'recusada' }
+    } catch (e) {
+      return { estado: 'falha', detalhe: (e as Error).message }
     }
   }
 
